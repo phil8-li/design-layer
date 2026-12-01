@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 /**
- * The DesignLayer desk: a loopback HTTP server that the installed Chrome app
- * window loads, and the supervisor that keeps the start screen alive for it.
+ * The DesignLayer desk: a loopback HTTP server that the installed app window
+ * loads (the Chrome app, or the Electron window: electron-app.mjs), and the supervisor that keeps the start screen alive for it.
  *
  * Run by the `dev.designlayer.desk` LaunchAgent (see install.mjs). It adds no
  * editor logic of its own: the start screen (cli.mjs --start) still chooses
@@ -27,6 +27,7 @@ import { DEFAULT_DESK_PORT } from "../../runtime/mac-desk.mjs"
 import { PREFERRED_START_SCREEN_PORT } from "../../runtime/start-screen.mjs"
 import { appName } from "../../runtime/app-name.mjs"
 import { lastPage } from "../../runtime/last-pages.mjs"
+import { listPrototypes } from "../../runtime/prototypes.mjs"
 import { isLoopbackHost } from "../../runtime/chooser-url.mjs"
 import { isLocalRequest } from "../../runtime/loopback.mjs"
 import { writeFileAtomic } from "../../runtime/state-dir.mjs"
@@ -42,7 +43,8 @@ import {
   shimInstalled,
   shimOpenArgs,
 } from "./chrome-pipe.mjs"
-import { startEditor } from "./editor-start.mjs"
+import { appKey, callJson, startEditor } from "./editor-start.mjs"
+import { electronActivateCommand, electronInstalled, electronWindowCommand } from "./electron-app.mjs"
 import { TAB_FIELDS, offlinePage, shellPage } from "./shell-page.mjs"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -376,10 +378,18 @@ let lastLaunch = 0
  * instead of raising the first. So that path runs only while no window is
  * listening and no launch is already under way; a window that is up gets the
  * page over its event stream either way.
+ *
+ * The Electron window, when it is installed, comes first: `open` on it
+ * raises or launches it the same way.
  */
-function activateApp(deskUrl, { listening = 0 } = {}) {
+export function activateApp(deskUrl, { listening = 0, home = os.homedir(), exec = execFile } = {}) {
   const done = (error) => {
     if (error) console.warn(`${new Date().toISOString()} [desk] could not bring the app forward: ${error.message}`)
+  }
+  if (electronInstalled(home)) {
+    const [cmd, argv] = electronActivateCommand(home)
+    exec(cmd, argv, done)
+    return true
   }
   if (shimInstalled()) {
     execFile("/usr/bin/open", shimOpenArgs(), done)
@@ -658,9 +668,17 @@ function createNameStore(file) {
  * the rest. A second Chrome run on the app's profile hands its command line to
  * the Chrome already running there, which opens the app on that URL in a new
  * window. Without the app shim (the `--app-window` fallback) it opens an app
- * window on the URL instead.
+ * window on the URL instead. The Electron window works the same way: a second
+ * run of its binary hands `--window=<url>` to the one running.
  */
-function openAppWindow(url) {
+export function openAppWindow(url, { home = os.homedir(), launch = spawn } = {}) {
+  if (electronInstalled(home)) {
+    const [cmd, argv] = electronWindowCommand(url, home)
+    const child = launch(cmd, argv, { detached: true, stdio: "ignore" })
+    child.on?.("error", (error) => console.warn(`${new Date().toISOString()} [desk] could not open a window: ${error.message}`))
+    child.unref?.()
+    return { ok: true }
+  }
   if (!CHROME_BINARY || !fs.existsSync(CHROME_BINARY)) return { ok: false, error: "Chrome is not installed" }
   let args
   if (shimInstalled()) {
@@ -691,7 +709,8 @@ export async function createDeskServer({
   pickFolder: picker = pickFolder,
   activate = activateApp,
   // The app's Chrome command line, or null with no app running; and how to
-  // restart it. Both are replaced in tests.
+  // restart it. Both are replaced in tests. An Electron window is never
+  // restarted: no Chrome owns the app's profile, so the command is null.
   appChromeCommand = () => (shimInstalled() ? profileChromeCommand(chromeProfileDir()) : null),
   relaunch = relaunchApp,
   openWindow = openAppWindow,
@@ -699,6 +718,12 @@ export async function createDeskServer({
   // answer from the start screen (editor-start.mjs); shortened in tests.
   editorStartWait = { totalMs: 8000, stepMs: 250 },
   editorStartTimeoutMs = 3000,
+  // How long an archive or a restore from a tab's menu waits for the start
+  // screen. Above the screen's worst case (its archive waits at most about a
+  // second for the scan that says whether the app runs on, plus stopping an
+  // editor), so a slow Mac is not told "Could not archive" for an archive
+  // that happened (round 6 review S1). Shortened in tests.
+  archiveTimeoutMs = 10000,
 } = {}) {
   const supervisor = createSupervisor({ repoRoot, port: startScreenPort, logDir, enabled: supervise, log })
   const openQueue = createOpenQueue()
@@ -776,6 +801,33 @@ export async function createDeskServer({
       )
   }
 
+  // Every app a saved tab in any window names.
+  function savedTabApps() {
+    const apps = new Set()
+    for (const entry of Object.values(tabStore.readAll())) for (const t of entry.tabs) if (typeof t?.app === "string") apps.add(t.app)
+    return apps
+  }
+  async function askScreen(res, action, value, extra) {
+    const app = appKey(value)
+    if (app.error) return sendJson(res, 400, { error: app.error })
+    await supervisor.refresh()
+    const screen = supervisor.snapshot()
+    const answer = screen.ready
+      ? await callJson(`${screen.url}/api/prototypes/${action}`, { method: "POST", body: { key: app.key, ...extra }, timeoutMs: archiveTimeoutMs, reportTimeout: true })
+      : null
+    // Home took the ask and said nothing back in time: it may have done it, so
+    // the tab must not say it failed. `unknown` asks the tab to say so and
+    // leave the answer to Home's list. A refused or broken connection never
+    // reached Home, so it falls through to "not answering yet" (re-review N5).
+    if (answer?.timedOut) return sendJson(res, 504, { error: "Home did not answer in time.", unknown: true })
+    if (!answer || answer.status >= 500 || !answer.body) return sendJson(res, 503, { error: "Home is not answering yet. Try again in a moment." })
+    // The start screen's sentence asks its own page to reload, which a tab's menu has no use for.
+    if (answer.status === 404) return sendJson(res, 404, { error: "Home has no record of this app." })
+    const apps = [app.key, ...[...savedTabApps()].filter((other) => other !== app.key && appKey(other).key === app.key)]
+    log(`[desk] ${action} ${app.key}: ${answer.status}`)
+    sendJson(res, answer.status, { ...answer.body, apps })
+  }
+
   const routes = {
     "GET /": (_req, res) =>
       send(res, 200, "text/html; charset=utf-8", shellPage({ repoRoot, version }), {
@@ -800,7 +852,7 @@ export async function createDeskServer({
         // `editors` is every editor the start screen runs; the installer saves
         // them for resume before it restarts the desk (agent.mjs).
         startScreen: supervisor.snapshot(),
-        app: { installed: shimInstalled(), windows: openQueue.listening },
+        app: { installed: shimInstalled() || electronInstalled(), windows: openQueue.listening },
       })
     },
     "GET /api/editors": (_req, res) => sendJson(res, 200, { editors: normalizeEditors(listEditors()) }),
@@ -851,10 +903,54 @@ export async function createDeskServer({
         ...registry,
         ...(screen.editors || []).filter((e) => e && (e.state === "starting" || e.state === "ready")),
       ]
-      const answer = await startEditor(body, { screenUrl: screen.ready ? screen.url : null, liveEditors, wait: editorStartWait, timeoutMs: editorStartTimeoutMs })
+      // Every tab's app, so a tab follows its app to a new port only when no
+      // other stopped tab could be the one that moved (runtime/port-rebind.mjs).
+      const tabApps = [...savedTabApps()]
+      const answer = await startEditor(body, { screenUrl: screen.ready ? screen.url : null, liveEditors, tabApps, wait: editorStartWait, timeoutMs: editorStartTimeoutMs })
       // Only what settles an ask: a window asks every 2 s while an app is down.
-      if (answer.body.state === "ready" || answer.body.state === "failed") log(`[desk] start editor ${body?.app}: ${answer.body.state}${answer.body.message ? ` (${answer.body.message})` : ""}`)
+      if (answer.body.state === "ready" || answer.body.state === "failed" || answer.body.state === "moved") log(`[desk] start editor ${body?.app}: ${answer.body.state}${answer.body.message ? ` (${answer.body.message})` : ""}${answer.body.app ? ` -> ${answer.body.app}` : ""}`)
       sendJson(res, answer.status, answer.body)
+    },
+    /*
+     * Archived apps (runtime/prototypes.mjs), by every spelling of their key a
+     * saved tab holds, and those spellings. Read from the record itself, not the start screen's
+     * GET /api/apps, which is the same record filtered: every window asks on
+     * each 2 s poll, and that route scans ports (lsof among them) once its
+     * scan is a few seconds old. A tab keeps its app as the editor registry
+     * spelled it, so a tab whose folder is a symlink is named here too.
+     */
+    "GET /api/apps": (_req, res) => {
+      const keys = new Set(listPrototypes().filter((record) => record.archivedAt !== null).map((record) => record.key))
+      // The other spellings of an app's key that tabs hold, by the start
+      // screen's key, so a rename from Home finds the app's tabs.
+      const spellings = {}
+      for (const app of savedTabApps()) {
+        const key = appKey(app).key
+        if (!key || key === app) continue
+        if (keys.has(key)) keys.add(app)
+        ;(spellings[key] ??= []).push(app)
+      }
+      sendJson(res, 200, { archived: [...keys], spellings })
+    },
+    /*
+     * Archive and restore, from a tab's menu and its Undo, or an archived tab's
+     * Restore. The start screen owns both (POST /api/prototypes/archive and
+     * /restore): it stops the editor it started for the app, and a restore
+     * with `reopen` starts it again. The desk passes the ask on with the
+     * start screen's key, and answers with the spellings of that key its
+     * tabs hold, so the window closes every tab of the app.
+     */
+    "POST /api/apps/archive": async (req, res) => {
+      if (!fromDeskPage(req)) return sendJson(res, 403, { error: "Only the desk page archives apps" })
+      const body = await readBody(req)
+      await askScreen(res, "archive", body?.key, {})
+    },
+    "POST /api/apps/restore": async (req, res) => {
+      if (!fromDeskPage(req)) return sendJson(res, 403, { error: "Only the desk page restores apps" })
+      const body = await readBody(req)
+      const reopen = body?.reopen
+      const valid = reopen && typeof reopen === "object" && typeof reopen.url === "string" && typeof reopen.projectRoot === "string"
+      await askScreen(res, "restore", body?.key, valid ? { reopen: { url: reopen.url, projectRoot: reopen.projectRoot } } : {})
     },
     // A native dialog: only the desk page may raise it, not any loopback page.
     "POST /api/pick-folder": async (req, res) => {

@@ -63,6 +63,20 @@ Then tell your agent: *"Work the DesignLayer loop: `wait_for_change`, apply it,
 `resolve_change`, repeat."* Pressing **Send to agent** in the editor hands it the
 next batch. Details: [docs/agent-handoff.md](docs/agent-handoff.md).
 
+DesignLayer is also an MCP App. In an agent that shows MCP apps, such as
+Antigravity, ask it to open DesignLayer or choose it in the side panel: the
+editor opens beside the chat. **Send to agent** then posts your notes and edits
+in that chat, the current one or a new one, and the agent can open a page or
+select an element in the editor. Details:
+[The editor beside the chat](docs/agent-handoff.md#the-editor-beside-the-chat).
+
+Or let the editor start the agent. **Send to** in the Changes tab lists the
+coding agents installed on your Mac; pick one, and **Send to agent** starts it
+in the project folder with your notes, shows what it is doing, asks you its
+permission questions, and can stop it or undo its files. It is your agent,
+under your sign-in; DesignLayer holds no key. Details:
+[DesignLayer starts the agent](docs/agent-handoff.md#designlayer-starts-the-agent).
+
 Working on this repo with an agent? Point it at [AGENTS.md](AGENTS.md).
 
 ## Documentation
@@ -72,7 +86,9 @@ Working on this repo with an agent? Point it at [AGENTS.md](AGENTS.md).
 | [Using DesignLayer](docs/using.md) | Start screen, shortcuts, panels, canvas view, CLI flags, Mac app |
 | [Configuration](docs/configuration.md) | Tailwind, design-system manifests and adapters, icons, companions |
 | [Angular hosts](docs/angular.md) | How Angular apps are detected and edited |
-| [Agent handoff (MCP)](docs/agent-handoff.md) | The four MCP tools and the wait/apply/resolve loop |
+| [Agent handoff (MCP)](docs/agent-handoff.md) | The MCP tools, the wait/apply/resolve loop, what the designer sees after a resolve, and the editor in your agent's panel |
+| [Chores that edit code](docs/agent-chores.md) | For an agent: moving a dev server to another port, where app names live, what is not supported yet |
+| [Agent plugin](docs/agent-plugin.md) | One installable package (MCP entry plus a skill) for Claude Code, Codex, Cursor and Antigravity |
 | [Architecture](docs/architecture.md) | What it writes, security model, performance, file layout |
 | [Testing](docs/testing.md) | Running the suites, host-pinned tests |
 | [Mac app](desktop/mac/README.md) | Install DesignLayer as a Dock app |

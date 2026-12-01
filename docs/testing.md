@@ -54,14 +54,31 @@ resolving a catalog, aliases, and inspector rows. It never reads the repository
 the package sits in.
 
 The standalone test packs the package, installs it into a throwaway
-config-free Next app, and checks the isolated proxy and the vendor engine's
-write protocol in both the App and Pages Routers. It reads the Next and React
-versions from the host app, so it needs one. `node test/ui-change-cases.mjs`
-without `--offline` drives the same protocol against a running editor. No
-editor surface sends that protocol now; the two suites pin it for the vendor
-patch. The live levels use throwaway fixtures and restore the one real
-component they touch byte for byte. Ports and the API prefix come from the
-launcher's `endpoint.json`.
+config-free Next app, and checks the isolated proxy in both the App and Pages
+Routers, and that the engine socket refuses a `commitBatch` and leaves the file
+unchanged. It reads the Next and React versions from the host app, so it needs
+one. `node test/ui-change-cases.mjs` without `--offline` checks a running
+editor's route and socket handshake guards. Ports and the API prefix come from
+the launcher's `endpoint.json`.
+
+### Agent runs
+
+The run suites (`agent-runs`, `agent-service`, `agent-control`, `agent-hub`)
+start `test/fixtures/fake-acp-agent.mjs`, a scripted ACP agent, through the
+`agents` table that the registry and the service accept. They use free ports
+and a temporary `HOME`, and they start no real agent.
+
+`tools/agent-run-smoke.mjs` checks the whole contract over HTTP with the fake
+agent (the default) or a real one (`--agent gemini`, `--agent claude`). It
+makes a throwaway git project and starts an owner process with a temporary
+`HOME`. Use `--hub` for a start screen's hub, `--short-path` for the Mac app's
+short `PATH`, and `--ask` to make the agent ask before a shell command.
+
+`DESIGNLAYER_AGENT_HOME` is the seam for a tool that moves `HOME`. When it is
+set, the agent gets it as `HOME`, and DesignLayer looks for the agent's program
+under it. So DesignLayer's own state stays in the temporary folder, and a real
+agent still finds its sign-in. Set it to your real home, for example
+`DESIGNLAYER_AGENT_HOME=$HOME`, before the tool moves `HOME`.
 
 ## Real-browser tools
 
@@ -71,3 +88,17 @@ launcher's `endpoint.json`.
 tools link it rather than install it. They are not part of `npm test`. To know
 when the editor is ready on a page, wait for
 `window.__designlayer.boot === "attached"` (or the `designlayer:boot` event).
+
+`tools/mcp-app-e2e.mjs` checks the editor as an MCP App. It stands up a folder
+of plain HTML, an editor under a `HOME` of its own, and a stand-in agent host
+that reads the `ui://` resource and renders it in a sandboxed frame under the
+policy the resource asks for. Fifteen scenarios cover the panel, a panel as
+narrow as a real side panel (620px), a send to the current chat and to a new
+one, a panel that may not post, the agent's `select` and `page`, a chat-message
+card, a blocked frame, a sandbox with no origin, and a page with a forged
+ticket. `--hub` serves MCP from a start screen, which is the usual shape.
+`--sdk <node_modules>` swaps the stand-in's bridge for the official
+`@modelcontextprotocol/ext-apps` `AppBridge`, when that folder holds the
+package; it is not a dependency. `test/mcp-app-cases.mjs` and
+`test/agent-host-cases.mjs` cover the same protocol in jsdom, inside
+`npm test`.

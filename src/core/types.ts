@@ -157,6 +157,20 @@ export interface AgentRequest {
    * named by it; the server falls back to the folder when it is missing.
    */
   app?: string | null
+  /**
+   * Set when the agent's panel carries this send into the chat itself
+   * (`shell/agent-host.ts`). The route then keeps the brief on disk and queues
+   * nothing: an agent parked in `wait_for_change` must not be handed work the
+   * chat already has.
+   *
+   * `"run"` asks the editor to start an installed agent for this send itself
+   * (roadmap phase 2, 3.2), named by `agentId`, under `policy`.
+   */
+  via?: "chat" | "run"
+  /** The catalog id of the agent to start, with `via: "run"`. */
+  agentId?: string
+  /** What that agent may do without asking, with `via: "run"`. */
+  policy?: "ask" | "edits" | "all"
 }
 
 /**
@@ -166,11 +180,13 @@ export interface AgentRequest {
  * - "queued": the MCP endpoint is up and the change waits for an agent;
  * - "undelivered": nothing serves the queue, so no agent will ever get it.
  *   The brief is only in the handoff file (and on the clipboard).
+ * - "started": the editor started an agent for it (`via: "run"`); the change
+ *   is that run's, and its result comes back like any other change.
  *
  * Optional because an older editor server does not send it; `requestAgent`
  * reads a missing one as "queued", which is what that server's `ok` meant.
  */
-export type AgentOutcome = "delivered" | "queued" | "undelivered"
+export type AgentOutcome = "delivered" | "queued" | "undelivered" | "started"
 
 export interface AgentResponse {
   ok: boolean
@@ -182,4 +198,6 @@ export interface AgentResponse {
   changeId?: string | null
   /** Set on every ok reply; see `AgentOutcome`. */
   outcome?: AgentOutcome
+  /** The run the editor started for this send, with outcome `started`. */
+  runId?: string | null
 }
